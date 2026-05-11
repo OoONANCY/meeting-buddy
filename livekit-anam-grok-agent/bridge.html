@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Meeting Assistant Bridge</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #09111d;
+        --panel: rgba(10, 18, 31, 0.82);
+        --text: #e8edf4;
+        --muted: #91a0b7;
+        --accent: #4dd0a8;
+        --danger: #ff6b6b;
+      }
+
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background:
+          radial-gradient(circle at top, rgba(77, 208, 168, 0.18), transparent 28%),
+          linear-gradient(180deg, #07101b 0%, #0c1726 100%);
+        font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        overflow: hidden;
+      }
+
+      #app {
+        position: relative;
+        width: 100%;
+        height: 100%;
+      }
+
+      video {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        background: #08111b;
+      }
+
+      #status {
+        position: absolute;
+        top: 16px;
+        left: 16px;
+        padding: 10px 14px;
+        border-radius: 999px;
+        background: var(--panel);
+        color: var(--text);
+        font-size: 14px;
+        letter-spacing: 0.02em;
+        backdrop-filter: blur(10px);
+      }
+
+      #status.error {
+        color: #fff;
+        background: rgba(155, 32, 32, 0.86);
+      }
+
+      #debug {
+        position: absolute;
+        right: 16px;
+        bottom: 16px;
+        max-width: min(420px, calc(100vw - 32px));
+        padding: 12px 14px;
+        border-radius: 14px;
+        background: var(--panel);
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.45;
+        white-space: pre-wrap;
+        backdrop-filter: blur(10px);
+      }
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/livekit-client/dist/livekit-client.umd.min.js"></script>
+  </head>
+  <body>
+    <div id="app">
+      <video id="avatarVideo" autoplay playsinline></video>
+      <audio id="avatarAudio" autoplay playsinline></audio>
+      <div id="status">Booting bridge</div>
+      <div id="debug"></div>
+    </div>
+
+    <script>
+      const statusEl = document.getElementById("status");
+      const debugEl = document.getElementById("debug");
+      const videoEl = document.getElementById("avatarVideo");
+      const audioEl = document.getElementById("avatarAudio");
+
+      const params = new URLSearchParams(window.location.search);
+      const livekitUrl = params.get("livekitUrl");
+      const token = params.get("token");
+      const avatarHint = (params.get("avatarIdentity") || "").toLowerCase();
+      const reconnectMaxDelayMs = Number(params.get("reconnectMaxDelayMs") || 15000);
+      const debugEnabled = params.get("debug") === "1";
+      const echoCancellation = params.get("echoCancellation") !== "0";
+      const noiseSuppression = params.get("noiseSuppression") !== "0";
+      const autoGainControl = params.get("autoGainControl") === "1";
+      const room = new LivekitClient.Room({
+        adaptiveStream: true,
+        dynacast: true,
+      });
+
+      let reconnectDelayMs = 1000;
+      let currentVideoTrack = null;
+      let currentAudioTrack = null;
+      let reconnectTimer = null;
+      let meetingAudioTrack = null;
+      let publishedMeetingAudioTrack = null;
+
+      function setStatus(message, isError = false) {
+        statusEl.textContent = message;
+        statusEl.classList.toggle("error", isError);
+      }
+
+      function appendDebug(message) {
+        if (!debugEnabled) {
+          return;
+        }
+        const timestamp = new Date().toISOString();
+        debugEl.textContent = `[${timestamp}] ${message}\n${debugEl.textContent}`.slice(0, 4000);
+      }
+
+      function setDiagnosticsVisibility() {
+        if (debugEnabled) {
+          debugEl.style.display = "block";
+          statusEl.style.display = "block";
+          return;
+        }
+        debugEl.style.display = "none";
+        statusEl.style.display = "none";
+      }
+
+      function detachTrack(track, element) {
+        if (!track || !element) {
+          return;
+        }
+        try {
+          track.detach(element);
+        } catch (error) {
+          appendDebug(`Track detach failed: ${error.message}`);
+        }
+      }
+
+      function attachTrack(track, element) {
+        try {
+          track.attach(element);
+        } catch (error) {
+          appendDebug(`Track attach failed: ${error.message}`);
+        }
+      }
+
+      function participantMatchesAvatar(participant) {
+        if (!avatarHint) {
+          return true;
+        }
+        const identity = (participant.identity || "").toLowerCase();
+        const name = (participant.name || "").toLowerCase();
+        return identity.includes(avatarHint) || name.includes(avatarHint);
+      }
+
+      function handleRemoteTrack(track, publication, participant) {
+        if (!participantMatchesAvatar(participant)) {
+          return;
+        }
+
+        if (track.kind === "video") {
+          detachTrack(currentVideoTrack, videoEl);
+          currentVideoTrack = track;
+          attachTrack(track, videoEl);
+          setStatus(`Streaming avatar from ${participant.identity || participant.name || "remote participant"}`);
+          appendDebug(`Subscribed video track ${publication.trackSid} from ${participant.identity}`);
+        }
+
+        if (track.kind === "audio") {
+          detachTrack(currentAudioTrack, audioEl);
+          currentAudioTrack = track;
+          attachTrack(track, audioEl);
+          audioEl.muted = false;
+          appendDebug(`Subscribed audio track ${publication.trackSid} from ${participant.identity}`);
+        }
+      }
+
+      async function publishRecallMeetingAudio() {
+        try {
+          setStatus("Capturing meeting audio");
+          if (!meetingAudioTrack) {
+            const stream = await navigator.mediaDevices.getUserMedia({
+              audio: {
+                echoCancellation,
+                noiseSuppression,
+                autoGainControl,
+              },
+              video: false,
+            });
+            [meetingAudioTrack] = stream.getAudioTracks();
+          }
+
+          if (!meetingAudioTrack) {
+            throw new Error("Recall did not expose an audio track to the bridge page.");
+          }
+
+          if (publishedMeetingAudioTrack) {
+            appendDebug("Meeting audio already published; skipping republish.");
+            return;
+          }
+
+          publishedMeetingAudioTrack = await room.localParticipant.publishTrack(meetingAudioTrack, {
+            name: "meeting-audio",
+            source: LivekitClient.Track.Source.Microphone,
+          });
+          appendDebug("Published Recall meeting audio into LiveKit.");
+        } catch (error) {
+          appendDebug(`Failed to publish Recall meeting audio: ${error.message}`);
+          throw error;
+        }
+      }
+
+      async function connect() {
+        if (!livekitUrl || !token) {
+          setStatus("Missing livekitUrl or token query parameter", true);
+          return;
+        }
+
+        try {
+          if (reconnectTimer) {
+            window.clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+          }
+          setStatus("Connecting to LiveKit");
+          appendDebug("Attempting LiveKit connection.");
+          await room.connect(livekitUrl, token);
+          reconnectDelayMs = 1000;
+          setStatus("Connected to LiveKit");
+
+          await publishRecallMeetingAudio();
+
+          room.remoteParticipants.forEach((participant) => {
+            participant.trackPublications.forEach((publication) => {
+              if (publication.track) {
+                handleRemoteTrack(publication.track, publication, participant);
+              }
+            });
+          });
+        } catch (error) {
+          setStatus(`LiveKit connection failed: ${error.message}`, true);
+          appendDebug(`Connect failed: ${error.stack || error.message}`);
+          scheduleReconnect();
+        }
+      }
+
+      function scheduleReconnect() {
+        if (reconnectTimer) {
+          return;
+        }
+        const delay = reconnectDelayMs;
+        reconnectDelayMs = Math.min(reconnectDelayMs * 2, reconnectMaxDelayMs);
+        setStatus(`Reconnecting in ${Math.round(delay / 1000)}s`, true);
+        reconnectTimer = window.setTimeout(async () => {
+          reconnectTimer = null;
+          try {
+            if (room.state !== LivekitClient.ConnectionState.Disconnected) {
+              await room.disconnect();
+            }
+          } catch (_) {}
+          connect();
+        }, delay);
+      }
+
+      room
+        .on(LivekitClient.RoomEvent.TrackSubscribed, handleRemoteTrack)
+        .on(LivekitClient.RoomEvent.LocalTrackUnpublished, (publication) => {
+          if (publication && publishedMeetingAudioTrack === publication) {
+            publishedMeetingAudioTrack = null;
+          }
+        })
+        .on(LivekitClient.RoomEvent.TrackUnsubscribed, (track) => {
+          if (currentVideoTrack === track) {
+            detachTrack(track, videoEl);
+            currentVideoTrack = null;
+          }
+          if (currentAudioTrack === track) {
+            detachTrack(track, audioEl);
+            currentAudioTrack = null;
+          }
+        })
+        .on(LivekitClient.RoomEvent.ParticipantConnected, (participant) => {
+          appendDebug(`Participant connected: ${participant.identity}`);
+        })
+        .on(LivekitClient.RoomEvent.Disconnected, (reason) => {
+          appendDebug(`Disconnected from LiveKit: ${reason || "unknown reason"}`);
+          scheduleReconnect();
+        })
+        .on(LivekitClient.RoomEvent.Reconnecting, () => {
+          setStatus("Reconnecting to LiveKit");
+        })
+        .on(LivekitClient.RoomEvent.Reconnected, () => {
+          setStatus("Reconnected to LiveKit");
+          appendDebug("Reconnected successfully.");
+        });
+
+      setDiagnosticsVisibility();
+      connect();
+    </script>
+  </body>
+</html>

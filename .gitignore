@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.env
+.venv/
+node_modules/
+life/
+identity/
+*.egg-info/
+.DS_Store
+.chroma/
+*.pdf
