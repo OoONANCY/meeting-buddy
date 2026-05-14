@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Sia Meeting Control</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <section class="toolbar" aria-label="Bot controls">
+        <div class="brand">
+          <div class="mark" aria-hidden="true">S</div>
+          <div>
+            <h1>Sia Meeting Control</h1>
+            <p>Send Sia into a meeting and remove her when finished.</p>
+          </div>
+        </div>
+        <div class="status-pill" id="connectionStatus">Ready</div>
+      </section>
+
+      <section class="panel" aria-label="Join meeting">
+        <form id="joinForm" class="join-form">
+          <label for="meetingUrl">Meeting URL</label>
+          <div class="input-row">
+            <input
+              id="meetingUrl"
+              name="meetingUrl"
+              type="url"
+              autocomplete="off"
+              placeholder="https://meet.google.com/abc-defg-hij"
+              required
+            />
+            <button id="joinButton" type="submit">Join Meeting</button>
+          </div>
+
+          <label for="accessToken">Access Token</label>
+          <input
+            id="accessToken"
+            name="accessToken"
+            type="password"
+            autocomplete="current-password"
+            placeholder="Only required if the backend has ANAM_WEB_ACCESS_TOKEN"
+          />
+        </form>
+      </section>
+
+      <section class="panel grid" aria-label="Bot status">
+        <div class="metric">
+          <span>Bot ID</span>
+          <strong id="botId">None</strong>
+        </div>
+        <div class="metric">
+          <span>Status</span>
+          <strong id="botStatus">Idle</strong>
+        </div>
+        <div class="metric">
+          <span>Meeting</span>
+          <strong id="meetingLabel">Not joined</strong>
+        </div>
+        <div class="actions">
+          <button id="refreshButton" type="button" class="secondary">Refresh Status</button>
+          <button id="removeButton" type="button" class="danger" disabled>Remove Bot</button>
+        </div>
+      </section>
+
+      <section class="log-panel" aria-label="Activity log">
+        <div class="log-head">
+          <h2>Activity</h2>
+          <button id="clearLogButton" type="button" class="ghost">Clear</button>
+        </div>
+        <ol id="activityLog" class="activity-log"></ol>
+      </section>
+    </main>
+
+    <script src="/app.js" defer></script>
+  </body>
+</html>
